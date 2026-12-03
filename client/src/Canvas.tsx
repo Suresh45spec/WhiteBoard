@@ -9,7 +9,6 @@ type Segment = {
   width: number;
 };
 
-// Draws one segment. Used for your own drawing AND for incoming drawing.
 function drawSegment(canvas: HTMLCanvasElement, s: Segment) {
   const ctx = canvas.getContext('2d')!;
   ctx.strokeStyle = s.color;
@@ -31,7 +30,7 @@ export default function Canvas() {
   const [color, setColor] = useState('#ff0000');
   const [width, setWidth] = useState(4);
 
-  // Open the WebSocket once, when the component appears
+  // Opens the WebSocket once (this one you already had)
   useEffect(() => {
     const ws = new WebSocket('ws://localhost:8080');
     wsRef.current = ws;
@@ -41,7 +40,16 @@ export default function Canvas() {
       drawSegment(canvasRef.current!, seg);
     };
 
-    return () => ws.close(); // close it when the component goes away
+    return () => ws.close();
+  }, []);
+
+  // CHANGE 1 (new): makes the canvas sharp on high-resolution screens
+  useEffect(() => {
+    const canvas = canvasRef.current!;
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = 800 * dpr;
+    canvas.height = 500 * dpr;
+    canvas.getContext('2d')!.scale(dpr, dpr);
   }, []);
 
   const getPos = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -49,7 +57,6 @@ export default function Canvas() {
     return { x: e.clientX - rect.left, y: e.clientY - rect.top };
   };
 
-  // Draw locally, then send to the server
   const drawAndSend = (seg: Segment) => {
     drawSegment(canvasRef.current!, seg);
     const ws = wsRef.current;
@@ -62,7 +69,6 @@ export default function Canvas() {
     const { x, y } = getPos(e);
     isDrawing.current = true;
     lastPos.current = { x, y };
-    // a zero-length segment draws a dot when you just click
     drawAndSend({ x0: x, y0: y, x1: x, y1: y, color, width });
   };
 
@@ -85,9 +91,10 @@ export default function Canvas() {
     lastPos.current = null;
   };
 
+  // CHANGE 3 (updated): clears using the normal 800 x 500 size
   const clear = () => {
     const canvas = canvasRef.current!;
-    canvas.getContext('2d')!.clearRect(0, 0, canvas.width, canvas.height);
+    canvas.getContext('2d')!.clearRect(0, 0, 800, 500);
   };
 
   return (
@@ -109,15 +116,14 @@ export default function Canvas() {
         <button onClick={clear}>Clear</button>
       </div>
 
+      {/* CHANGE 2 (updated): no width/height attributes, size is in style */}
       <canvas
         ref={canvasRef}
-        width={800}
-        height={500}
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
         onMouseUp={stopDrawing}
         onMouseLeave={stopDrawing}
-        style={{ border: '1px solid #999' }}
+        style={{ width: 800, height: 500, border: '1px solid #999' }}
       />
     </>
   );
