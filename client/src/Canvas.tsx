@@ -21,29 +21,44 @@ function drawSegment(canvas: HTMLCanvasElement, s: Segment) {
   ctx.stroke();
 }
 
-export default function Canvas() {
+export default function Canvas({ boardId }: { boardId: string }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const isDrawing = useRef(false);
   const lastPos = useRef<{ x: number; y: number } | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const pending = useRef<Segment[]>([]);
 
   const [color, setColor] = useState('#ff0000');
   const [width, setWidth] = useState(4);
 
-  // Opens the WebSocket once (this one you already had)
+  // Connect to this board's room; reconnect if the board changes
   useEffect(() => {
-    const ws = new WebSocket('ws://localhost:8080');
+    const ws = new WebSocket(
+      `ws://localhost:8080?board=${encodeURIComponent(boardId)}`
+    );
     wsRef.current = ws;
 
     ws.onmessage = (event) => {
-      const seg: Segment = JSON.parse(event.data);
-      drawSegment(canvasRef.current!, seg);
+      const segs: Segment[] = JSON.parse(event.data);
+      segs.forEach((s) => drawSegment(canvasRef.current!, s));
     };
 
-    return () => ws.close();
-  }, []);
+    // every 30 ms, send everything collected so far in one message
+    const timer = setInterval(() => {
+      if (pending.current.length === 0) return;
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(pending.current));
+      }
+      pending.current = [];
+    }, 30);
 
-  // CHANGE 1 (new): makes the canvas sharp on high-resolution screens
+    return () => {
+      clearInterval(timer);
+      ws.close();
+    };
+  }, [boardId]);
+
+  // Sharp canvas on high-resolution screens
   useEffect(() => {
     const canvas = canvasRef.current!;
     const dpr = window.devicePixelRatio || 1;
@@ -58,11 +73,8 @@ export default function Canvas() {
   };
 
   const drawAndSend = (seg: Segment) => {
-    drawSegment(canvasRef.current!, seg);
-    const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(seg));
-    }
+    drawSegment(canvasRef.current!, seg); // draw locally right away
+    pending.current.push(seg);            // queue it for the next batch
   };
 
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -91,7 +103,6 @@ export default function Canvas() {
     lastPos.current = null;
   };
 
-  // CHANGE 3 (updated): clears using the normal 800 x 500 size
   const clear = () => {
     const canvas = canvasRef.current!;
     canvas.getContext('2d')!.clearRect(0, 0, 800, 500);
@@ -116,7 +127,6 @@ export default function Canvas() {
         <button onClick={clear}>Clear</button>
       </div>
 
-      {/* CHANGE 2 (updated): no width/height attributes, size is in style */}
       <canvas
         ref={canvasRef}
         onMouseDown={handleMouseDown}
