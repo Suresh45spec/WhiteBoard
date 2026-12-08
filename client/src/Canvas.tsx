@@ -1,4 +1,5 @@
 import { useRef, useState, useEffect } from 'react';
+import { useAuth } from './AuthContext';
 
 type Segment = {
   x0: number;
@@ -22,6 +23,8 @@ function drawSegment(canvas: HTMLCanvasElement, s: Segment) {
 }
 
 export default function Canvas({ boardId }: { boardId: string }) {
+  const { token } = useAuth();
+
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const isDrawing = useRef(false);
   const lastPos = useRef<{ x: number; y: number } | null>(null);
@@ -31,10 +34,12 @@ export default function Canvas({ boardId }: { boardId: string }) {
   const [color, setColor] = useState('#ff0000');
   const [width, setWidth] = useState(4);
 
-  // Connect to this board's room; reconnect if the board changes
+  // Connect to this board's room, sending the login token
   useEffect(() => {
+    if (!token) return;
+
     const ws = new WebSocket(
-      `ws://localhost:8080?board=${encodeURIComponent(boardId)}`
+      `ws://localhost:8080?board=${encodeURIComponent(boardId)}&token=${encodeURIComponent(token)}`
     );
     wsRef.current = ws;
 
@@ -56,7 +61,7 @@ export default function Canvas({ boardId }: { boardId: string }) {
       clearInterval(timer);
       ws.close();
     };
-  }, [boardId]);
+  }, [boardId, token]);
 
   // Sharp canvas on high-resolution screens
   useEffect(() => {
