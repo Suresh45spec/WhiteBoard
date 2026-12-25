@@ -2,10 +2,12 @@ import 'dotenv/config';
 import http from 'node:http';
 import express from 'express';
 import cors from 'cors';
-import jwt from 'jsonwebtoken';
 import { WebSocketServer, WebSocket } from 'ws';
 import { connectDB } from './db.js';
 import authRouter from './routes/auth.js';
+import boardsRouter from './routes/board.js';
+import { Board, type Role } from './models/Board.js';
+import { verifyToken } from './authMiddleware.js';
 
 const PORT = Number(process.env.PORT ?? 8080);
 const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN ?? 'http://localhost:5173';
@@ -15,6 +17,7 @@ const app = express();
 app.use(cors({ origin: CLIENT_ORIGIN }));
 app.use(express.json());
 app.use('/api/auth', authRouter);
+app.use('/api/boards', boardsRouter);
 
 app.get('/health', (_req, res) => {
   res.json({ ok: true });
@@ -22,55 +25,61 @@ app.get('/health', (_req, res) => {
 
 // ---------- one server for both ----------
 const server = http.createServer(app);
-const wss = new WebSocketServer({ server, maxPayload: 64 * 1024 });
+const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
 
-// ---------- WebSocket part (rooms) ----------
+// ---------- WebSocket part ----------
 const rooms = new Map<string, Set<WebSocket>>();
-const validBoardId = /^[a-zA-Z0-9_-]{1,64}$/;
+const validBoardId = /^[a-f0-9]{24}$/;
 
-// returns the user id inside a valid token, or null
-function verifyToken(token: string | null): string | null {
-  const secret = process.env.JWT_SECRET;
-  if (!token || !secret) return null;
-  try {
-    const payload = jwt.verify(token, secret, { algorithms: ['HS256'] });
-    if (typeof payload === 'object' && typeof payload.sub === 'string') {
-      return payload.sub;
-    }
-    return null;
-  } catch {
-    return null; // bad signature, expired, or garbage
-  }
-}
+type Ctx = { userId: string; boardId: string; role: Role };
+type Denied = { error: string };
 
-wss.on('connection', (socket, req) => {
+// every check happens BEFORE the connection is accepted
+async function authorize(req: http.IncomingMessage): Promise<Ctx | Denied> {
   // 1. only your own website may connect
-  if (req.headers.origin !== CLIENT_ORIGIN) {
-    socket.close(1008, 'origin not allowed');
-    return;
-  }
+  if (req.headers.origin !== CLIENT_ORIGIN) return { error: 'origin not allowed' };
 
   const url = new URL(req.url ?? '/', 'http://localhost');
-  const boardId = url.searchParams.get('board');
 
   // 2. a valid login token is required
   const userId = verifyToken(url.searchParams.get('token'));
-  if (!userId) {
-    socket.close(1008, 'login required');
-    return;
-  }
+  if (!userId) return { error: 'login required' };
 
   // 3. a valid board id is required
-  if (!boardId || !validBoardId.test(boardId)) {
-    socket.close(1008, 'valid board id required');
-    return;
-  }
+  const boardId = url.searchParams.get('board');
+  if (!boardId || !validBoardId.test(boardId)) return { error: 'valid board id required' };
 
-  // join the room
+  // 4. the board must exist, and you must be a member
+  const board = await Board.findById(boardId).select('members');
+  if (!board) return { error: 'board not found' };
+
+  const member = board.members.find((m) => m.userId.toString() === userId);
+  if (!member) return { error: 'not a member of this board' };
+
+  return { userId, boardId, role: member.role as Role };
+}
+
+server.on('upgrade', (req, socket, head) => {
+  authorize(req)
+    .then((result) => {
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        if ('error' in result) {
+          ws.close(1008, result.error); // the browser can read this reason
+          return;
+        }
+        onConnection(ws, result);
+      });
+    })
+    .catch(() => socket.destroy());
+});
+
+function onConnection(socket: WebSocket, ctx: Ctx) {
+  const { userId, boardId, role } = ctx;
+
   const room = rooms.get(boardId) ?? new Set<WebSocket>();
   rooms.set(boardId, room);
   room.add(socket);
-  console.log(`user ${userId} joined ${boardId} (${room.size} in room)`);
+  console.log(`user ${userId} (${role}) joined ${boardId} (${room.size} in room)`);
 
   // without this, one bad message could crash the whole server
   socket.on('error', (err) => {
@@ -78,6 +87,8 @@ wss.on('connection', (socket, req) => {
   });
 
   socket.on('message', (data) => {
+    if (role === 'viewer') return; // viewers can watch, not draw
+
     const text = data.toString();
     room.forEach((client) => {
       if (client !== socket && client.readyState === WebSocket.OPEN) {
@@ -91,7 +102,7 @@ wss.on('connection', (socket, req) => {
     if (room.size === 0) rooms.delete(boardId);
     console.log(`user ${userId} left ${boardId} (${room.size} in room)`);
   });
-});
+}
 
 // ---------- start: database first, then the server ----------
 async function start() {
